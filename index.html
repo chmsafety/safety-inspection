@@ -4769,11 +4769,103 @@ function ymdLocal(d){
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 }
 
+// ══ 사업장별 개선결과 제출 링크 (관리자) — 복사·만들기·다시 보내기 (links.gs, 2026-12-01) ══
+// 링크는 만료되지 않고, 제출한 뒤에도 같은 링크로 고쳐서 다시 낼 수 있다.
+let fbLinks = {};          // 점검ID → {site,url,submitted,views,last}
+let fbLinksAt = 0;         // 마지막으로 불러온 시각
+let fbLinksLoading = false;
+async function loadFbLinks(force){
+  if(!isAdmin() || fbLinksLoading) return;
+  if(!force && Date.now() - fbLinksAt < 60000) return;
+  fbLinksLoading = true;
+  try{
+    const res = await apiFetch("?mode=lnk_list");
+    const d = await res.json();
+    if(d && d.status === "ok"){ fbLinks = d.links || {}; fbLinksAt = Date.now(); }
+  }catch(e){ /* 링크 목록을 못 불러와도 개선현황은 그대로 보인다 */ }
+  finally{ fbLinksLoading = false; }
+  fbLinksRerender_();
+}
+function fbLinksRerender_(){
+  const ip = document.getElementById("page-improve");
+  if(ip && ip.classList.contains("active")) updateImprovePage(true);
+  const dp = document.getElementById("page-dashboard");
+  try{ if(typeof insMode!=="undefined" && insMode==="수시" && dp && dp.classList.contains("active")) renderAdhocDashboard(true); }catch(e){}
+}
+function fbLinkCell(ins, hasIssues){
+  if(!isAdmin()) return "";
+  const L = fbLinks[ins.iid||""];
+  const st = "font-size:.6rem;padding:.12rem .4rem;white-space:nowrap";
+  const a = `'${jsq(ins.site)}','${jsq(ins.iid||"")}'`;
+  if(L){
+    return `<div style="display:flex;gap:.25rem;justify-content:center;flex-wrap:wrap">
+        <button class="btn btn-outline btn-sm" style="${st}" title="${escapeHtml(L.url)}" onclick="event.stopPropagation();copyFbLink('${jsq(ins.iid||"")}')">📋 복사</button>
+        <button class="btn btn-outline btn-sm" style="${st}" onclick="event.stopPropagation();resendFbLink(${a})">📨 재발송</button>
+      </div>
+      <div style="font-size:.58rem;color:var(--muted);margin-top:.15rem">열람 ${L.views||0}회${L.last?" · "+escapeHtml(String(L.last).slice(0,10)):""}</div>`;
+  }
+  if(!hasIssues) return `<span style="color:var(--muted);font-size:.65rem">-</span>`;
+  if(!fbLinksAt) return `<span style="color:var(--muted);font-size:.6rem">불러오는 중</span>`;
+  return `<div style="display:flex;gap:.25rem;justify-content:center;flex-wrap:wrap">
+      <button class="btn btn-outline btn-sm" style="${st}" onclick="event.stopPropagation();issueFbLink(${a})">🔗 링크 만들기</button>
+      <button class="btn btn-outline btn-sm" style="${st}" onclick="event.stopPropagation();resendFbLink(${a})">📨 발송</button>
+    </div>`;
+}
+function jsq(v){ return String(v==null?"":v).replace(/\\/g,"\\\\").replace(/'/g,"\\'").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
+async function copyText_(text){
+  try{ await navigator.clipboard.writeText(text); return true; }
+  catch(e){
+    const ta = document.createElement("textarea"); ta.value = text; ta.style.position="fixed"; ta.style.opacity="0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try{ ok = document.execCommand("copy"); }catch(e2){}
+    ta.remove(); return ok;
+  }
+}
+async function copyFbLink(iid){
+  const L = fbLinks[iid]; if(!L) return;
+  if(await copyText_(L.url)) toastMsg_(`"${L.site}" 제출 링크를 복사했습니다. 문자·카톡에 붙여 넣어 보내세요.`);
+  else prompt("아래 링크를 복사하세요", L.url);
+}
+async function issueFbLink(site, iid){
+  try{
+    const d = await apiPost({type:"lnk_issue", site, iid});
+    if(!d){ alert("링크를 만들었는지 확인하지 못했습니다. 잠시 뒤 새로고침해 보세요."); return; }
+    if(d.status !== "ok"){ alert("링크를 만들지 못했습니다: " + (d.msg||"")); return; }
+    fbLinks[d.iid||iid] = {site, url:d.url, submitted:false, views:0, last:""};
+    fbLinksRerender_();
+    if(await copyText_(d.url)) toastMsg_(`"${site}" 제출 링크를 만들고 복사했습니다.`);
+    loadFbLinks(true);
+  }catch(e){ if(!e.__auth) alert("링크를 만드는 중 오류: " + e.message); }
+}
+async function resendFbLink(site, iid){
+  const ins = (typeof allInspections!=="undefined" ? allInspections : inspections).find(i=>(i.iid||"")===iid) || {};
+  const to = [ins.mgrName||"", ins.mgrTel?("문자 "+ins.mgrTel):"", ins.mgrEmail?("메일 "+ins.mgrEmail):""].filter(Boolean).join(" / ");
+  if(!ins.mgrTel && !ins.mgrEmail){
+    alert(`"${site}" 점검 때 입력한 담당자 연락처·이메일이 없습니다.\n[📋 복사]로 링크를 복사해 직접 보내 주세요.`);
+    return;
+  }
+  if(!confirm(`"${site}"${ins.date?" ("+insTypeLabel(ins)+")":""} 담당자에게 개선결과 제출 링크를 다시 보냅니다.\n받는 사람: ${to}\n실제 문자·이메일이 발송되며 문자 비용이 발생할 수 있습니다.\n계속할까요?`)) return;
+  try{
+    const d = await apiPost({type:"lnk_send", site, iid});
+    if(!d){ alert("발송 요청은 보냈지만 결과를 확인하지 못했습니다."); return; }
+    if(d.status !== "ok"){ alert("보내지 못했습니다: " + (d.msg||"알 수 없는 오류")); return; }
+    alert(`"${site}"에 제출 링크를 보냈습니다.\n문자: ${d.sms?"발송완료":"미발송"} / 이메일: ${d.email?"발송완료":"미발송"}${d.msg?"\n("+d.msg+")":""}`);
+    loadFbLinks(true);
+  }catch(e){ if(!e.__auth) alert("발송 중 오류: " + e.message); }
+}
+function toastMsg_(msg){
+  const t = document.createElement("div");
+  t.textContent = msg;
+  t.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:.6rem 1rem;border-radius:8px;font-size:.8rem;z-index:99999;box-shadow:0 4px 14px rgba(0,0,0,.25)";
+  document.body.appendChild(t); setTimeout(()=>t.remove(), 2600);
+}
+
 // ══ 사업장별 개선현황 (세부내용과 분리된 별도 페이지) ══
 // 점검을 완료한 사업장은 개선결과 제출 여부와 무관하게 모두 표시하고,
 // 마감일(점검일+21일), 7/3/1일전 독촉 알림 발송여부(추정), 마감초과 시
 // 개별 알림발송 버튼을 함께 보여준다.
-function updateImprovePage(){
+function updateImprovePage(fromLinks){
+  if(!fromLinks) loadFbLinks();
   const feedbacks = JSON.parse(localStorage.getItem("shi_feedbacks")||"{}");
   const impList = document.getElementById("improvement-list");
   if(!impList) return;
@@ -4813,7 +4905,7 @@ function updateImprovePage(){
 
   impList.innerHTML = `
     <div style="overflow-x:auto">
-    <table style="min-width:980px">
+    <table style="min-width:${isAdmin()?1120:980}px">
       <thead><tr>
         <th>사업장</th><th>점검일</th><th>담당자</th>
         <th style="text-align:center">미흡</th><th style="text-align:center">개선완료</th><th style="text-align:center">진행률</th>
@@ -4821,6 +4913,7 @@ function updateImprovePage(){
         <th style="text-align:center">독촉알림(7·3·1일전)</th>
         <th style="text-align:center">상태</th>
         <th style="text-align:center">개선내용</th>
+        ${isAdmin()?`<th style="text-align:center">제출 링크</th>`:""}
       </tr></thead>
       <tbody>${rows.map(r=>{
         const pct = r.totalIssues>0 ? Math.round(r.doneCount/r.totalIssues*100) : 100;
@@ -4863,6 +4956,7 @@ function updateImprovePage(){
               ? `<button class="btn btn-outline btn-sm" style="font-size:.62rem;padding:.15rem .5rem;white-space:nowrap" onclick="openImpModal(${r.ins.id})">${isAdmin()?"📝 보기·수정":"🔍 보기"}</button>`
               : (isAdmin() && r.totalIssues ? `<button class="btn btn-outline btn-sm" style="font-size:.62rem;padding:.15rem .5rem;white-space:nowrap" onclick="openImpModal(${r.ins.id})">✏ 대신 입력</button>` : `<span style="color:var(--muted);font-size:.65rem">-</span>`)
           }</td>
+          ${isAdmin()?`<td style="text-align:center" onclick="event.stopPropagation()">${fbLinkCell(r.ins, r.totalIssues>0 || r.submitted)}</td>`:""}
         </tr>`;
       }).join("")}</tbody>
     </table>
@@ -5069,7 +5163,7 @@ async function impSaveFromModal(){
   }
   const date = document.getElementById("imp-m-date").value;
   if(!date){ stEl.style.color="var(--danger)"; stEl.textContent="개선완료일을 입력해주세요."; return; }
-  if(!impEdit.fb && !confirm(`"${impEdit.ins.site}" 개선결과를 관리자가 대신 입력합니다.\n저장하면 제출 완료로 처리되고, 사업장에 보낸 제출 링크로는 더 이상 제출할 수 없습니다.\n계속할까요?`)) return;
+  if(!impEdit.fb && !confirm(`"${impEdit.ins.site}" 개선결과를 관리자가 대신 입력합니다.\n저장하면 제출 완료로 처리됩니다. 사업장은 같은 제출 링크로 이 내용을 보고 고쳐서 다시 제출할 수 있습니다.\n계속할까요?`)) return;
   const btn = document.getElementById("imp-m-save");
   const newPhotos = impEdit.items.reduce((n,r)=>n+(r.photos||[]).filter(p=>p.src&&p.src.startsWith("data:")).length,0);
   const newChars = impEdit.items.reduce((n,r)=>n+(r.photos||[]).reduce((m,p)=>m+((p.src&&p.src.startsWith("data:"))?p.src.length:0),0),0);
@@ -5165,9 +5259,10 @@ async function sendOverdueRemindersManual(){
 }
 
 // ══ 수시점검 대시보드 (선택한 반기) ══
-function renderAdhocDashboard(){
+function renderAdhocDashboard(fromLinks){
   const box = document.getElementById("adhoc-list");
   if(!box) return;
+  if(!fromLinks) loadFbLinks();
   const all = inspections.slice();   // 이미 수시점검 · 선택 반기로 걸러져 있음
   const today = new Date(); today.setHours(0,0,0,0);
   const sSel = document.getElementById("adhoc-site"), fSel = document.getElementById("adhoc-fb");
@@ -5236,7 +5331,7 @@ function renderAdhocDashboard(){
   box.innerHTML = `<div style="overflow-x:auto"><table style="min-width:880px">
     <thead><tr><th>점검일</th><th>사업장</th><th>점검자</th><th style="text-align:center">점수</th>
       <th style="text-align:center">서류 미흡</th><th style="text-align:center">현장 미흡</th>
-      <th>개선결과</th><th style="text-align:center">보기</th></tr></thead>
+      <th>개선결과</th><th style="text-align:center">보기</th>${admin?`<th style="text-align:center">제출 링크</th>`:""}</tr></thead>
     <tbody>${rows.map(r=>{
       const ins = r.ins;
       const [g,c] = gradeInfo(ins.finalScore||0);
@@ -5270,6 +5365,7 @@ function renderAdhocDashboard(){
           <button class="btn btn-outline btn-sm" style="font-size:.6rem;padding:.15rem .45rem" onclick="loadRptById(${ins.id})">📄 보고서</button>
           ${impBtn}
         </td>
+        ${admin?`<td style="text-align:center">${fbLinkCell(ins, r.issues>0 || !!fb)}</td>`:""}
       </tr>`;
     }).join("")}</tbody></table></div>`;
 }
