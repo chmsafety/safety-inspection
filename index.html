@@ -1153,6 +1153,7 @@ tbody tr:hover{background:var(--surface2)}
       </div>
 
       <div style="display:flex;gap:.6rem;justify-content:flex-end;align-items:center;margin-bottom:2rem">
+        <label style="display:flex;align-items:center;gap:.3rem;font-size:.78rem;color:var(--text2);margin-right:auto;cursor:pointer"><input type="checkbox" id="fin-appendix" checked> 붙임 장표 포함 (일자별 점검 사업장 · 등급/점수 · 미흡 항목 내용)</label>
         <span id="fin-msg" style="font-size:.78rem;color:var(--muted)"></span>
         <button class="btn btn-outline" onclick="finalCalc()">🔄 데이터 다시 집계</button>
         <button class="btn btn-primary" id="fin-dl-btn" onclick="downloadFinalPptx()">⬇ 결과보고서 PPT 다운로드</button>
@@ -6376,6 +6377,154 @@ function finB64ToBytes(b64){
   return arr;
 }
 
+// ── 붙임 장표: 일자별 점검 사업장 현황 (일자·사업장·점수·등급·미흡 항목 내용) ──
+//    본 보고서(1장) 뒤에 새 슬라이드로 붙인다. 행이 많으면 여러 장으로 나눈다.
+function finXml(s){
+  return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+const FIN_FONT = '<a:latin typeface="현대체 Light" panose="02020503020101020101" pitchFamily="18" charset="-127"/><a:ea typeface="현대체 Light" panose="02020503020101020101" pitchFamily="18" charset="-127"/><a:cs typeface="현대체 Light" panose="02020503020101020101" pitchFamily="18" charset="-127"/>';
+
+// 기간 내 사업장별 최신 점검(본 보고서와 같은 기준)을 점검일 순으로
+function finAppendixRows(s){
+  return s.list.slice().sort((a,b)=>{
+    const d = fmtDate(a.date).localeCompare(fmtDate(b.date));
+    return d!==0 ? d : String(a.site).localeCompare(String(b.site),"ko");
+  }).map(ins=>{
+    const score = Number(ins.finalScore)||0;
+    const lines = [];
+    impIssuesFromInspection(ins).forEach(it=>{
+      const note = String(it.originalNote||"").replace(/^미흡\s*\d+\s*:\s*/,"").replace(/\s+/g," ").trim();
+      if(String(it.key).startsWith("deduct")) lines.push("[현장] " + (note && note!=="내용없음" ? note : it.name+" (내용 미기재)"));
+      else lines.push("[서류] " + it.name + (note ? " – " + note : ""));
+    });
+    if(!lines.length) lines.push("미흡 사항 없음");
+    return {date: fmtDate(ins.date).replace(/-/g,"."), site: ins.site, score, grade: gradeInfo(score)[0], lines};
+  });
+}
+
+// 글자 폭으로 줄 수를 대충 셈 (한글 1, 영문·숫자·공백 0.55)
+function finEstLines(text, perLine){
+  let w = 0; for(const ch of String(text)) w += /[\u0000-\u00ff]/.test(ch) ? 0.55 : 1;
+  return Math.max(1, Math.ceil(w / perLine));
+}
+
+function finAppxCell(lines, opt){
+  opt = opt || {};
+  const ln = (tag,w)=>'<a:'+tag+' w="'+w+'" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:prstDash val="solid"/><a:round/><a:headEnd type="none" w="med" len="med"/><a:tailEnd type="none" w="med" len="med"/></a:'+tag+'>';
+  const paras = lines.map(t=>
+    '<a:p><a:pPr algn="'+(opt.algn||"ctr")+'" latinLnBrk="1"/>'
+    + (t==="" ? '' : '<a:r><a:rPr lang="ko-KR" altLang="en-US" sz="'+(opt.sz||800)+'"'+(opt.b?' b="1"':'')+' dirty="0">'+FIN_FONT+'</a:rPr><a:t>'+finXml(t)+'</a:t></a:r>')
+    + '<a:endParaRPr lang="ko-KR" altLang="en-US" sz="'+(opt.sz||800)+'" dirty="0">'+FIN_FONT+'</a:endParaRPr></a:p>').join("");
+  return '<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>'+paras+'</a:txBody>'
+    + '<a:tcPr marL="54000" marR="54000" marT="36000" marB="36000" anchor="ctr">'
+    + ln("lnL",6350)+ln("lnR",6350)+ln("lnT",opt.top?9525:6350)+ln("lnB",opt.bottom?9525:6350)
+    + (opt.fill ? '<a:solidFill><a:schemeClr val="bg1"><a:lumMod val="95000"/></a:schemeClr></a:solidFill>' : '<a:noFill/>')
+    + '</a:tcPr></a:tc>';
+}
+
+function finAppxText(id, name, x, y, cx, cy, text, sz, bold, algn){
+  return '<p:sp><p:nvSpPr><p:cNvPr id="'+id+'" name="'+name+'"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+    + '<p:spPr><a:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+cx+'" cy="'+cy+'"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
+    + '<p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" anchor="b"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn="'+(algn||"l")+'"/>'
+    + '<a:r><a:rPr lang="ko-KR" altLang="en-US" sz="'+sz+'"'+(bold?' b="1"':'')+' kern="100" spc="-60" dirty="0">'+FIN_FONT+'</a:rPr><a:t>'+finXml(text)+'</a:t></a:r></a:p></p:txBody></p:sp>';
+}
+
+function finAppxLine(id, x, y, cx){
+  return '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="'+id+'" name="구분선 '+id+'"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>'
+    + '<p:spPr><a:xfrm><a:off x="'+x+'" y="'+y+'"/><a:ext cx="'+cx+'" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom>'
+    + '<a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></p:spPr></p:cxnSp>';
+}
+
+// rows → 슬라이드 XML 배열
+function finAppendixSlides(rows, s){
+  const X = 470666, W = 5972997;                       // 본 보고서 제목 구분선과 같은 폭
+  const cols = [330000, 720000, 1150000, 470000, 430000];
+  cols.push(W - cols.reduce((a,b)=>a+b,0));            // 미흡 항목 내용
+  const PER_LINE = 26;                                 // 미흡 내용 칸 한 줄 글자 수(한글 기준, 보수적)
+  const LINE_H = 140000, PAD = 100000, HEAD_H = 260000;
+  const TOP = 1250000, BOTTOM = 9100000;
+
+  // 행 높이 추정 후 페이지 나누기
+  const sized = rows.map((r,i)=>{
+    let n = 0; r.lines.forEach(t=>{ n += finEstLines(t, PER_LINE); });
+    n = Math.max(n, finEstLines(r.site, 7));
+    return Object.assign({no:i+1, h: PAD + n*LINE_H}, r);
+  });
+  const pages = []; let cur = [], used = HEAD_H;
+  sized.forEach(r=>{
+    if(cur.length && used + r.h > BOTTOM - TOP){ pages.push(cur); cur = []; used = HEAD_H; }
+    cur.push(r); used += r.h;
+  });
+  if(cur.length || !pages.length) pages.push(cur);
+
+  const total = rows.length;
+  const avg = total ? Math.round(rows.reduce((a,r)=>a+r.score,0)/total*10)/10 : 0;
+  const gc = {A:0,B:0,C:0,D:0}; rows.forEach(r=>gc[r.grade]++);
+  const period = s.from.replace(/-/g,".") + " ~ " + s.to.replace(/-/g,".");
+
+  return pages.map((pg, pi)=>{
+    const grid = cols.map(w=>'<a:gridCol w="'+w+'"/>').join("");
+    let trs = '<a:tr h="'+HEAD_H+'">'
+      + ["No","점검일자","사업장","점수","등급","미흡 항목 내용"].map(h=>finAppxCell([h],{b:1,fill:1,top:1,bottom:1})).join("")
+      + '</a:tr>';
+    let prevDate = null;
+    pg.forEach((r, ri)=>{
+      const showDate = r.date !== prevDate || ri===0;   // 같은 날짜는 첫 줄에만 표시
+      prevDate = r.date;
+      const last = ri===pg.length-1;
+      trs += '<a:tr h="'+r.h+'">'
+        + finAppxCell([String(r.no)],{bottom:last})
+        + finAppxCell([showDate ? r.date : ""],{bottom:last})
+        + finAppxCell([r.site],{bottom:last})
+        + finAppxCell([String(r.score)],{bottom:last})
+        + finAppxCell([r.grade],{b:1,bottom:last})
+        + finAppxCell(r.lines,{algn:"l",bottom:last})
+        + '</a:tr>';
+    });
+    const tblH = HEAD_H + pg.reduce((a,r)=>a+r.h,0);
+    const tbl = '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="10" name="붙임 표"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>'
+      + '<p:xfrm><a:off x="'+X+'" y="'+TOP+'"/><a:ext cx="'+W+'" cy="'+tblH+'"/></p:xfrm>'
+      + '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{2D5ABB26-0587-4C30-8999-92F81FD0307C}</a:tableStyleId></a:tblPr>'
+      + '<a:tblGrid>'+grid+'</a:tblGrid>'+trs+'</a:tbl></a:graphicData></a:graphic></p:graphicFrame>';
+
+    const pageTag = pages.length>1 ? " ("+(pi+1)+"/"+pages.length+")" : "";
+    const summary = "점검 기간 " + period + " · 총 " + total + "개 사업장 · 평균 " + avg + "점 · A " + gc.A + " / B " + gc.B + " / C " + gc.C + " / D " + gc.D;
+    const shapes =
+        finAppxText(2, "붙임 제목", X, 560000, W, 330000, "붙임. 일자별 점검 사업장 현황" + pageTag, 1400, true)
+      + finAppxLine(3, X, 930000, W)
+      + finAppxText(4, "붙임 요약", X, 960000, W, 230000, summary, 800, false)
+      + tbl
+      + (pi===pages.length-1 ? finAppxText(5, "붙임 주석", X, Math.min(BOTTOM, TOP+tblH+40000), W, 200000,
+          "※ 기간 내 같은 사업장 점검이 여러 건이면 가장 최근 1건 기준 · [서류] 관계 법령 서류 점검 25개 항목 중 미흡 · [현장] 현장점검 미흡사항", 700, false) : "");
+
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      + '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+      + '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+      + shapes + '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>';
+  });
+}
+
+// zip(양식) 에 슬라이드 2, 3, ... 으로 붙인다
+async function finAddAppendix(zip, s){
+  const slides = finAppendixSlides(finAppendixRows(s), s);
+  let ct   = await zip.file("[Content_Types].xml").async("string");
+  let pres = await zip.file("ppt/presentation.xml").async("string");
+  let rels = await zip.file("ppt/_rels/presentation.xml.rels").async("string");
+  slides.forEach((xml, i)=>{
+    const n = i + 2, rid = "rIdAppx" + n, sid = 1000 + n;
+    zip.file("ppt/slides/slide"+n+".xml", xml);
+    zip.file("ppt/slides/_rels/slide"+n+".xml.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout7.xml"/></Relationships>');
+    ct   = ct.replace("</Types>", '<Override PartName="/ppt/slides/slide'+n+'.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
+    rels = rels.replace("</Relationships>", '<Relationship Id="'+rid+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide'+n+'.xml"/></Relationships>');
+    pres = pres.replace("</p:sldIdLst>", '<p:sldId id="'+sid+'" r:id="'+rid+'"/></p:sldIdLst>');
+  });
+  zip.file("[Content_Types].xml", ct);
+  zip.file("ppt/presentation.xml", pres);
+  zip.file("ppt/_rels/presentation.xml.rels", rels);
+  return slides.length;
+}
+
 async function downloadFinalPptx(){
   const btn = document.getElementById("fin-dl-btn");
   const msg = document.getElementById("fin-msg");
@@ -6440,6 +6589,11 @@ async function downloadFinalPptx(){
 
     zip.file("ppt/slides/slide1.xml", new XMLSerializer().serializeToString(doc));
 
+    // 붙임: 일자별 점검 사업장 현황
+    let appx = 0;
+    const appxChk = document.getElementById("fin-appendix");
+    if(!appxChk || appxChk.checked) appx = await finAddAppendix(zip, s);
+
     const blob = await zip.generateAsync({
       type: "blob",
       mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -6450,7 +6604,7 @@ async function downloadFinalPptx(){
     a.href = url; a.download = name;
     document.body.appendChild(a); a.click();
     setTimeout(()=>{ URL.revokeObjectURL(url); a.remove(); }, 1500);
-    msg.textContent = "다운로드 완료";
+    msg.textContent = "다운로드 완료" + (appx ? " (붙임 " + appx + "장 포함)" : "");
   } catch(e){
     console.error(e);
     msg.textContent = "생성 실패: " + (e && e.message ? e.message : e);
