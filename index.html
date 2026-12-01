@@ -6438,16 +6438,16 @@ function finAppxLine(id, x, y, cx){
 // rows → 슬라이드 XML 배열
 function finAppendixSlides(rows, s){
   const X = 470666, W = 5972997;                       // 본 보고서 제목 구분선과 같은 폭
-  const cols = [330000, 720000, 1150000, 470000, 430000];
+  const cols = [300000, 680000, 850000, 400000, 380000];
   cols.push(W - cols.reduce((a,b)=>a+b,0));            // 미흡 항목 내용
-  const PER_LINE = 26;                                 // 미흡 내용 칸 한 줄 글자 수(한글 기준, 보수적)
+  const PER_LINE = 30;                                 // 미흡 내용 칸 한 줄 글자 수(한글 기준, 보수적)
   const LINE_H = 140000, PAD = 100000, HEAD_H = 260000;
   const TOP = 1250000, BOTTOM = 9100000;
 
   // 행 높이 추정 후 페이지 나누기
   const sized = rows.map((r,i)=>{
     let n = 0; r.lines.forEach(t=>{ n += finEstLines(t, PER_LINE); });
-    n = Math.max(n, finEstLines(r.site, 7));
+    n = Math.max(n, finEstLines(r.site, 5));
     return Object.assign({no:i+1, h: PAD + n*LINE_H}, r);
   });
   const pages = []; let cur = [], used = HEAD_H;
