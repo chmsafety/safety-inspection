@@ -192,6 +192,10 @@ main{max-width:720px;margin:0 auto;padding:1.5rem}
       본인은 안전보건점검 결과 통보된 미흡사항에 대하여 개선 조치를 완료하였음을 확인하며,<br>
       개선결과를 안전관리팀에 제출합니다.
     </div>
+    <div id="prev-sig" style="display:none;margin-bottom:.65rem;font-size:.75rem;color:var(--text2)">
+      이전에 제출한 서명 — <b>새로 서명하지 않으면 이 서명이 그대로 유지됩니다.</b>
+      <div style="margin-top:.35rem"><img id="prev-sig-img" alt="이전 서명" style="max-height:80px;border:1px solid var(--border);border-radius:6px;background:#fff"></div>
+    </div>
     <div style="font-size:.75rem;color:var(--text2);margin-bottom:.65rem">아래 서명란에 서명해주세요 (마우스 또는 터치)</div>
     <div class="sig-wrap">
       <canvas id="sig-canvas" class="sig-canvas" width="680" height="160"></canvas>
@@ -255,6 +259,7 @@ main{max-width:720px;margin:0 auto;padding:1.5rem}
 let verifiedSite = "";
 let fbToken = "";
 let alreadySubmitted = false;
+let prevFeedback = null;   // 이미 제출한 내용 (다시 열면 채워 보여 주고 고쳐서 다시 제출, 2026-12-01)
 
 function getTokenFromUrl(){
   const m = location.search.match(/[?&]t=([A-Za-z0-9_-]+)/);
@@ -297,17 +302,23 @@ async function openWithToken(){
       if(sub) sub.textContent = `${data.typeLabel}${d ? " · 점검일 " + d : ""} — 지적사항 개선결과를 입력해주세요`;
     }
     alreadySubmitted = !!data.submitted;
+    prevFeedback = (data.prev && typeof data.prev === "object") ? data.prev : null;
 
     document.getElementById("code-screen").style.display = "none";
     document.getElementById("main-screen").style.display = "block";
     document.getElementById("fb-site").value = verifiedSite;
     // 응답 형식은 기존 ?site= 엔드포인트와 동일하다. 렌더 로직을 그대로 재사용한다.
-    loadSiteIssues(data);
+    await loadSiteIssues(data);
+    if(prevFeedback) fillPrevFeedback(prevFeedback);
 
-    if(alreadySubmitted){
+    if(alreadySubmitted || prevFeedback){
       const banner = document.createElement("div");
       banner.style.cssText = "background:#fef3c7;border:1px solid #fcd34d;color:#92400e;border-radius:8px;padding:.75rem 1rem;font-size:.82rem;margin-bottom:1rem";
-      banner.textContent = "이미 제출이 완료된 건입니다. 내용 확인만 가능합니다.";
+      banner.textContent = prevFeedback
+        ? "이미 제출한 개선결과입니다. 내용을 고친 뒤 다시 제출하면 이전 제출 내용이 바뀝니다."
+        : "이미 제출된 건입니다. 내용을 입력해 다시 제출하면 이전 제출 내용이 바뀝니다.";
+      const btn = document.getElementById("fb-submit-btn");
+      if(btn) btn.textContent = "📤 수정 제출";
       const main = document.querySelector("#main-screen main") || document.getElementById("main-screen");
       main.insertBefore(banner, main.firstChild);
     }
@@ -414,6 +425,33 @@ async function loadSiteIssues(preloaded){
   }
 }
 
+// 이전 제출 내용 채우기 — 항목은 key 로 맞춘다
+function fillPrevFeedback(prev){
+  const setv = (id, v)=>{ const el = document.getElementById(id); if(el && v) el.value = v; };
+  setv("fb-manager", prev.manager);
+  setv("fb-tel", prev.tel);
+  if(/^\d{4}-\d{2}-\d{2}$/.test(prev.date||"")) setv("fb-date", prev.date);
+  setv("fb-memo", prev.memo);
+  const byKey = {};
+  (prev.results||[]).forEach(r=>{ if(r && r.key) byKey[r.key] = r; });
+  currentIssues.forEach((issue,i)=>{
+    const r = byKey[issue.key];
+    if(!r) return;
+    const t = document.getElementById(`imp-text-${i}`);
+    if(t) t.value = r.improvementText || "";
+    if(["done","inprogress","pending"].includes(r.status)) setStatus(i, r.status);
+    if(document.getElementById(`photo-list-${i}`)){
+      photoData[i] = (r.photos||[]).filter(p=>p && p.url).map(p=>({src: driveImg(p.url), url: p.url, note: p.note||""}));
+      renderPhotoList(i);
+    }
+  });
+  if(prev.signature){
+    const img = document.getElementById("prev-sig-img");
+    if(img){ img.src = driveImg(prev.signature); document.getElementById("prev-sig").style.display = "block"; }
+  }
+  updateProgress();
+}
+
 function renderIssues(data){
   const list = document.getElementById("issue-list");
   const total = currentIssues.length;
@@ -509,9 +547,9 @@ function renderPhotoList(idx){
   const list = document.getElementById(`photo-list-${idx}`);
   list.innerHTML = photoData[idx].map((p,pi)=>`
     <div class="photo-item">
-      <img src="${p.src}">
+      <img src="${escapeHtml(p.src)}">
       <div style="flex:1">
-        <textarea placeholder="이 사진에 대한 설명" style="width:100%;min-height:55px;border:1px solid var(--border2);border-radius:6px;padding:.35rem .6rem;font-size:.75rem;font-family:'Noto Sans KR',sans-serif;resize:vertical;outline:none" onchange="photoData[${idx}][${pi}].note=this.value">${p.note}</textarea>
+        <textarea placeholder="이 사진에 대한 설명" style="width:100%;min-height:55px;border:1px solid var(--border2);border-radius:6px;padding:.35rem .6rem;font-size:.75rem;font-family:'Noto Sans KR',sans-serif;resize:vertical;outline:none" onchange="photoData[${idx}][${pi}].note=this.value">${escapeHtml(p.note||"")}</textarea>
       </div>
       <button class="photo-remove" onclick="removeImpPhoto(${idx},${pi})">✕</button>
     </div>`).join("");
@@ -662,10 +700,11 @@ async function submitFeedback(){
     originalNote: issue.originalNote,
     status: document.getElementById(`status-${i}`)?.value||"pending",
     improvementText: document.getElementById(`imp-text-${i}`)?.value.trim()||"",
-    photos: photoData[i]||[]
+    photos: (photoData[i]||[]).map(p=> p.url ? {url:p.url, note:p.note||""} : {src:p.src, note:p.note||""})
   }));
 
   const doneCount = results.filter(r=>r.status==="done").length;
+  // 새로 서명하지 않으면 빈 값 — 다시 제출이면 서버가 이전 서명을 그대로 쓴다
   const sigData = isSigEmpty() ? "" : getSigDataUrl();
   const payload = {
     type: "feedback_result",
@@ -779,7 +818,7 @@ function printResult(){
   if(!site){ alert("사업장을 선택하세요."); return; }
   if(currentIssues.length===0){ alert("미흡 항목 데이터가 없습니다."); return; }
 
-  const sigImg = isSigEmpty() ? "" : getSigDataUrl();
+  const sigImg = isSigEmpty() ? ((prevFeedback && prevFeedback.signature) ? driveImg(prevFeedback.signature) : "") : getSigDataUrl();
   const results = currentIssues.map((issue,i)=>({
     name: issue.name,
     originalNote: issue.originalNote,
